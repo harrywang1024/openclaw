@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import process from "node:process";
+import { installStartupFsDiagnostics } from "./infra/startup-fs-diagnostics.js";
 import { fileURLToPath } from "node:url";
 import { getReplyFromConfig } from "./auto-reply/reply.js";
 import { applyTemplate } from "./auto-reply/templating.js";
@@ -33,12 +34,20 @@ import { enableConsoleCapture } from "./logging.js";
 import { runCommandWithTimeout, runExec } from "./process/exec.js";
 import { assertWebChannel, normalizeE164, toWhatsappJid } from "./utils.js";
 
+if (process.env.OPENCLAW_LOG_ERROR_STACKS !== "1") {
+  Error.stackTraceLimit = 0;
+}
+
+installStartupFsDiagnostics();
+
 loadDotEnv({ quiet: true });
 normalizeEnv();
 ensureOpenClawCliOnPath();
 
 // Capture all console output into structured logs while keeping stdout/stderr behavior.
-enableConsoleCapture();
+if (process.env.OPENCLAW_DISABLE_CONSOLE_CAPTURE !== "1") {
+  enableConsoleCapture();
+}
 
 // Enforce the minimum supported runtime before doing any work.
 assertSupportedRuntime();

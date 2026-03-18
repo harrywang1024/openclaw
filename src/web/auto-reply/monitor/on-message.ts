@@ -15,6 +15,50 @@ import { updateLastRouteInBackground } from "./last-route.js";
 import { resolvePeerId } from "./peer.js";
 import { processMessage } from "./process-message.js";
 
+let solitaireMirrorModulePromise: Promise<
+  typeof import("../../../cloudapp/solitaire/mirror.js")
+> | null = null;
+
+async function maybeMirrorSolitaireSnapshotLazy(msg: WebInboundMsg): Promise<void> {
+  solitaireMirrorModulePromise ??= import("../../../cloudapp/solitaire/mirror.js");
+  const { maybeMirrorSolitaireSnapshot } = await solitaireMirrorModulePromise;
+  await maybeMirrorSolitaireSnapshot(msg);
+}
+
+function isSolitaireSnapshotMessage(msg: WebInboundMsg): boolean {
+  if (msg.chatType !== "group") {
+    return false;
+  }
+  const body = String(msg.body || "");
+  if (!body.includes("接龙[")) {
+    return false;
+  }
+  return /(?:^|\n)\s*\d+\s*[.．、]/u.test(body);
+}
+
+function isSelfAuthoredSolitaireSystemMessage(msg: WebInboundMsg): boolean {
+  if (msg.chatType !== "group") {
+    return false;
+  }
+  const sender = normalizeE164(msg.senderE164 ?? "");
+  const self = normalizeE164(msg.selfE164 ?? "");
+  if (!sender || !self || sender !== self) {
+    return false;
+  }
+  const body = String(msg.body || "");
+  if (!body.includes("接龙[")) {
+    return false;
+  }
+  // Only skip OpenClaw-authored pure system reposts. If the body still contains
+  // multiple seq lines, it is more likely a user-resubmitted snapshot that we
+  // should re-ingest after stripping stale annotations.
+  const seqMatches = [...body.matchAll(/(?:^|\n)\s*\d+\s*[.．、]/gu)];
+  if (seqMatches.length > 1) {
+    return false;
+  }
+  return /（库存不足，锁定\d+(?:\.\d+)?，[^\n]+截单）/u.test(body) || /🛑\s*\S+\s*库存不足/u.test(body);
+}
+
 export function createWebOnMessageHandler(params: {
   cfg: ReturnType<typeof loadConfig>;
   verbose: boolean;
@@ -61,6 +105,11 @@ export function createWebOnMessageHandler(params: {
     });
 
   return async (msg: WebInboundMsg) => {
+    if (isSelfAuthoredSolitaireSystemMessage(msg)) {
+      logVerbose("Skipping self-authored solitaire system message");
+      return;
+    }
+
     const conversationId = msg.conversationId ?? msg.from;
     const peerId = resolvePeerId(msg);
     // Fresh config for bindings lookup; other routing inputs are payload-derived.
@@ -96,6 +145,16 @@ export function createWebOnMessageHandler(params: {
     }
 
     if (msg.chatType === "group") {
+      void maybeMirrorSolitaireSnapshotLazy(msg).catch((err) => {
+        const error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        params.replyLogger.warn({ err: error }, "solitaire local mirror failed");
+      });
+
+      if (isSolitaireSnapshotMessage(msg)) {
+        logVerbose("Skipping standard auto-reply for solitaire snapshot message");
+        return;
+      }
+
       const metaCtx = {
         From: msg.from,
         To: msg.to,

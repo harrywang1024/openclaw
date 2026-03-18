@@ -13,6 +13,10 @@ import { registerUnhandledRejectionHandler } from "../../infra/unhandled-rejecti
 import { getChildLogger } from "../../logging.js";
 import { resolveAgentRoute } from "../../routing/resolve-route.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
+import {
+  startSolitaireStockRecoveryPoller,
+  stopSolitaireStockRecoveryPoller,
+} from "../../cloudapp/solitaire/stock-recovery-poller.js";
 import { resolveWhatsAppAccount, resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { setActiveWebListener } from "../active-listener.js";
 import { monitorWebInbox } from "../inbound.js";
@@ -256,6 +260,7 @@ export async function monitorWebChannel(
       if (watchdogTimer) {
         clearInterval(watchdogTimer);
       }
+      stopSolitaireStockRecoveryPoller();
       if (backgroundTasks.size > 0) {
         await Promise.allSettled(backgroundTasks);
         backgroundTasks.clear();
@@ -326,6 +331,7 @@ export async function monitorWebChannel(
     }
 
     whatsappLog.info("Listening for personal WhatsApp inbound messages.");
+    startSolitaireStockRecoveryPoller();
     if (process.stdout.isTTY || process.stderr.isTTY) {
       whatsappLog.raw("Ctrl+C to stop.");
     }

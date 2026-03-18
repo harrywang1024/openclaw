@@ -28,9 +28,45 @@ export type ActiveWebListener = {
   close?: () => Promise<void>;
 };
 
-let _currentListener: ActiveWebListener | null = null;
+type ActiveWebListenerState = {
+  currentListener: ActiveWebListener | null;
+  listeners: Map<string, ActiveWebListener>;
+};
 
-const listeners = new Map<string, ActiveWebListener>();
+const ACTIVE_WEB_LISTENER_STATE_KEY = Symbol.for("openclaw.web.active-listener");
+const DEBUG_ACTIVE_WEB_LISTENER = process.env.OPENCLAW_DEBUG_ACTIVE_WEB_LISTENER === "1";
+
+function debugActiveWebListener(
+  event: string,
+  detail: Record<string, unknown>,
+): void {
+  if (!DEBUG_ACTIVE_WEB_LISTENER) {
+    return;
+  }
+  try {
+    console.log(
+      `[active-web-listener] ${event} ${JSON.stringify(detail)}`,
+    );
+  } catch {
+    // Ignore debug logging failures.
+  }
+}
+
+function getActiveWebListenerState(): ActiveWebListenerState {
+  const globalScope = globalThis as typeof globalThis & {
+    [ACTIVE_WEB_LISTENER_STATE_KEY]?: ActiveWebListenerState;
+  };
+  const existing = globalScope[ACTIVE_WEB_LISTENER_STATE_KEY];
+  if (existing) {
+    return existing;
+  }
+  const state: ActiveWebListenerState = {
+    currentListener: null,
+    listeners: new Map<string, ActiveWebListener>(),
+  };
+  globalScope[ACTIVE_WEB_LISTENER_STATE_KEY] = state;
+  return state;
+}
 
 export function resolveWebAccountId(accountId?: string | null): string {
   return (accountId ?? "").trim() || DEFAULT_ACCOUNT_ID;
@@ -41,7 +77,14 @@ export function requireActiveWebListener(accountId?: string | null): {
   listener: ActiveWebListener;
 } {
   const id = resolveWebAccountId(accountId);
-  const listener = listeners.get(id) ?? null;
+  const state = getActiveWebListenerState();
+  const listener = state.listeners.get(id) ?? null;
+  debugActiveWebListener("require", {
+    requestedAccountId: accountId ?? null,
+    resolvedAccountId: id,
+    found: Boolean(listener),
+    knownAccountIds: Array.from(state.listeners.keys()),
+  });
   if (!listener) {
     throw new Error(
       `No active WhatsApp Web listener (account: ${id}). Start the gateway, then link WhatsApp with: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${id}`)}.`,
@@ -59,6 +102,7 @@ export function setActiveWebListener(
   accountIdOrListener: string | ActiveWebListener | null | undefined,
   maybeListener?: ActiveWebListener | null,
 ): void {
+  const state = getActiveWebListenerState();
   const { accountId, listener } =
     typeof accountIdOrListener === "string"
       ? { accountId: accountIdOrListener, listener: maybeListener ?? null }
@@ -69,16 +113,22 @@ export function setActiveWebListener(
 
   const id = resolveWebAccountId(accountId);
   if (!listener) {
-    listeners.delete(id);
+    state.listeners.delete(id);
   } else {
-    listeners.set(id, listener);
+    state.listeners.set(id, listener);
   }
   if (id === DEFAULT_ACCOUNT_ID) {
-    _currentListener = listener;
+    state.currentListener = listener;
   }
+  debugActiveWebListener("set", {
+    resolvedAccountId: id,
+    action: listener ? "register" : "clear",
+    knownAccountIds: Array.from(state.listeners.keys()),
+    currentListenerSet: Boolean(state.currentListener),
+  });
 }
 
 export function getActiveWebListener(accountId?: string | null): ActiveWebListener | null {
   const id = resolveWebAccountId(accountId);
-  return listeners.get(id) ?? null;
+  return getActiveWebListenerState().listeners.get(id) ?? null;
 }

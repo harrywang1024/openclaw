@@ -35,6 +35,10 @@ const ensureSupportedNodeVersion = () => {
 
 ensureSupportedNodeVersion();
 
+if (process.env.OPENCLAW_LOG_ERROR_STACKS !== "1") {
+  Error.stackTraceLimit = 0;
+}
+
 // https://nodejs.org/api/module.html#module-compile-cache
 if (module.enableCompileCache && !process.env.NODE_DISABLE_COMPILE_CACHE) {
   try {
