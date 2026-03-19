@@ -72,6 +72,8 @@ export type ReplyPayload = {
   text?: string;
   mediaUrl?: string;
   mediaUrls?: string[];
+  /** Skip configured responsePrefix decoration for this payload. */
+  suppressResponsePrefix?: boolean;
   replyToId?: string;
   replyToTag?: boolean;
   /** True when [[reply_to_current]] was present but not yet mapped to a message id. */

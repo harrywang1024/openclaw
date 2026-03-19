@@ -332,6 +332,363 @@ describe("dispatchReplyFromConfig", () => {
     await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
   });
 
+  it("uses business router for internal webchat turns when handled=true", async () => {
+    setNoAbort();
+    const cfg = emptyConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "webchat",
+      Surface: "webchat",
+      OriginatingChannel: "webchat",
+      OriginatingTo: "session:abc",
+      Body: "中华零食有什么折扣",
+      BodyForCommands: "中华零食有什么折扣",
+      RawBody: "中华零食有什么折扣",
+    });
+    const originalRouterUrl = process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    process.env.OPENCLAW_BUSINESS_ROUTER_URL = "http://127.0.0.1:8788/v1/local/route";
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            handled: true,
+            reply: {
+              text: "中华零食优惠如下",
+            },
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+      );
+    const replyResolver = vi.fn(async () => ({ text: "default" }) satisfies ReplyPayload);
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "中华零食优惠如下",
+        suppressResponsePrefix: true,
+      }),
+    );
+    expect(replyResolver).not.toHaveBeenCalled();
+    fetchMock.mockRestore();
+    if (originalRouterUrl == null) {
+      delete process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    } else {
+      process.env.OPENCLAW_BUSINESS_ROUTER_URL = originalRouterUrl;
+    }
+  });
+
+  it("uses business router for whatsapp inbound turns when handled=true", async () => {
+    setNoAbort();
+    const cfg = emptyConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      OriginatingChannel: "whatsapp",
+      OriginatingTo: "+16477797938",
+      From: "+16477797938",
+      To: "+16477797938",
+      Body: "这周牛肉有活动吗？",
+      BodyForCommands: "这周牛肉有活动吗？",
+      RawBody: "这周牛肉有活动吗？",
+    });
+    const originalRouterUrl = process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    process.env.OPENCLAW_BUSINESS_ROUTER_URL = "http://127.0.0.1:8788/v1/local/route";
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            handled: true,
+            reply: {
+              text: "牛肉特价如下",
+            },
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+      );
+    const replyResolver = vi.fn(async () => ({ text: "default" }) satisfies ReplyPayload);
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:8788/v1/local/route",
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining("\"channel\":\"whatsapp\""),
+      }),
+    );
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "牛肉特价如下",
+        suppressResponsePrefix: true,
+      }),
+    );
+    expect(replyResolver).not.toHaveBeenCalled();
+    fetchMock.mockRestore();
+    if (originalRouterUrl == null) {
+      delete process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    } else {
+      process.env.OPENCLAW_BUSINESS_ROUTER_URL = originalRouterUrl;
+    }
+  });
+
+  it("sends a brief waiting ack before slow flyer business-router replies on whatsapp", async () => {
+    setNoAbort();
+    const cfg = emptyConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      OriginatingChannel: "whatsapp",
+      OriginatingTo: "+16477797938",
+      From: "+16477797938",
+      To: "+16477797938",
+      Body: "大统华这周有什么活动？",
+      BodyForCommands: "大统华这周有什么活动？",
+      RawBody: "大统华这周有什么活动？",
+    });
+    const originalRouterUrl = process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    process.env.OPENCLAW_BUSINESS_ROUTER_URL = "http://127.0.0.1:8788/v1/local/route";
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          handled: true,
+          reply: {
+            text: "大统华本周活动如下",
+          },
+        }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      ),
+    );
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver: vi.fn() });
+
+    expect(dispatcher.sendBlockReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "收到，我立即为您查询，请您稍候。",
+        suppressResponsePrefix: true,
+      }),
+    );
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "大统华本周活动如下",
+        suppressResponsePrefix: true,
+      }),
+    );
+    fetchMock.mockRestore();
+    if (originalRouterUrl == null) {
+      delete process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    } else {
+      process.env.OPENCLAW_BUSINESS_ROUTER_URL = originalRouterUrl;
+    }
+  });
+
+  it("does not send the waiting ack for non-flyer whatsapp business-router replies", async () => {
+    setNoAbort();
+    const cfg = emptyConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      OriginatingChannel: "whatsapp",
+      OriginatingTo: "+16477797938",
+      From: "+16477797938",
+      To: "+16477797938",
+      Body: "Clearview，Terry",
+      BodyForCommands: "Clearview，Terry",
+      RawBody: "Clearview，Terry",
+    });
+    const originalRouterUrl = process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    process.env.OPENCLAW_BUSINESS_ROUTER_URL = "http://127.0.0.1:8788/v1/local/route";
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          handled: true,
+          reply: {
+            text: "欢迎加入。",
+          },
+        }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      ),
+    );
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver: vi.fn() });
+
+    expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "欢迎加入。",
+        suppressResponsePrefix: true,
+      }),
+    );
+    fetchMock.mockRestore();
+    if (originalRouterUrl == null) {
+      delete process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    } else {
+      process.env.OPENCLAW_BUSINESS_ROUTER_URL = originalRouterUrl;
+    }
+  });
+
+  it("forwards business router image_url media for whatsapp inbound turns", async () => {
+    setNoAbort();
+    const cfg = emptyConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      OriginatingChannel: "whatsapp",
+      OriginatingTo: "+16477797938",
+      From: "+16477797938",
+      To: "+16477797938",
+      Body: "大统华这周有什么活动？",
+      BodyForCommands: "大统华这周有什么活动？",
+      RawBody: "大统华这周有什么活动？",
+    });
+    const originalRouterUrl = process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    process.env.OPENCLAW_BUSINESS_ROUTER_URL = "http://127.0.0.1:8788/v1/local/route";
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            handled: true,
+            reply: {
+              text: "大统华本周活动如下",
+              images: [
+                {
+                  image_url: "/v1/local/assets/flyer/example.jpg",
+                },
+              ],
+            },
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+      );
+    const replyResolver = vi.fn(async () => ({ text: "default" }) satisfies ReplyPayload);
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "大统华本周活动如下",
+        mediaUrls: ["http://127.0.0.1:8788/v1/local/assets/flyer/example.jpg"],
+        suppressResponsePrefix: true,
+      }),
+    );
+    expect(replyResolver).not.toHaveBeenCalled();
+    fetchMock.mockRestore();
+    if (originalRouterUrl == null) {
+      delete process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    } else {
+      process.env.OPENCLAW_BUSINESS_ROUTER_URL = originalRouterUrl;
+    }
+  });
+
+  it("prefers local business router image_path media for whatsapp inbound turns", async () => {
+    setNoAbort();
+    const cfg = emptyConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      OriginatingChannel: "whatsapp",
+      OriginatingTo: "+16477797938",
+      From: "+16477797938",
+      To: "+16477797938",
+      Body: "大统华这周有什么活动？",
+      BodyForCommands: "大统华这周有什么活动？",
+      RawBody: "大统华这周有什么活动？",
+    });
+    const originalRouterUrl = process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    process.env.OPENCLAW_BUSINESS_ROUTER_URL = "http://127.0.0.1:8788/v1/local/route";
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            handled: true,
+            reply: {
+              text: "大统华本周活动如下",
+              images: [
+                {
+                  image_path:
+                    "/Users/harry/Documents/CloudApp/local_pipelines/flyer_ingest/output/default/full-image-images/tt-7833966-999584975.jpg",
+                  image_url: "/v1/local/assets/flyer/example.jpg",
+                },
+              ],
+            },
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+      );
+    const replyResolver = vi.fn(async () => ({ text: "default" }) satisfies ReplyPayload);
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "大统华本周活动如下",
+        mediaUrls: [
+          "/Users/harry/Documents/CloudApp/local_pipelines/flyer_ingest/output/default/full-image-images/tt-7833966-999584975.jpg",
+        ],
+        suppressResponsePrefix: true,
+      }),
+    );
+    expect(replyResolver).not.toHaveBeenCalled();
+    fetchMock.mockRestore();
+    if (originalRouterUrl == null) {
+      delete process.env.OPENCLAW_BUSINESS_ROUTER_URL;
+    } else {
+      process.env.OPENCLAW_BUSINESS_ROUTER_URL = originalRouterUrl;
+    }
+  });
+
+  it("skips business router for internal webchat slash commands", async () => {
+    setNoAbort();
+    const cfg = emptyConfig;
+    const dispatcher = createDispatcher();
+    const ctx = buildTestCtx({
+      Provider: "webchat",
+      Surface: "webchat",
+      OriginatingChannel: "webchat",
+      OriginatingTo: "session:abc",
+      Body: "/help",
+      BodyForCommands: "/help",
+      RawBody: "/help",
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const replyResolver = vi.fn(async () => ({ text: "default" }) satisfies ReplyPayload);
+
+    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(replyResolver).toHaveBeenCalledTimes(1);
+    fetchMock.mockRestore();
+  });
+
   it("routes when provider is webchat but surface carries originating channel metadata", async () => {
     setNoAbort();
     mocks.routeReply.mockClear();

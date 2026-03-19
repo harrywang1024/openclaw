@@ -130,6 +130,129 @@ type ChatSendOriginatingRoute = {
   explicitDeliverRoute: boolean;
 };
 
+type WebchatBusinessRouterReply = {
+  handled: boolean;
+  text?: string;
+  mediaUrls?: string[];
+};
+
+function normalizeBusinessRouterMediaUrl(url: string, routerUrl: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return "";
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    return new URL(trimmed, routerUrl).toString();
+  } catch {
+    return trimmed;
+  }
+}
+
+function collectBusinessRouterMediaUrls(input: unknown, routerUrl: string): string[] {
+  if (!Array.isArray(input)) {
+    return [];
+  }
+  const out = new Set<string>();
+  for (const item of input) {
+    if (typeof item === "string" && item.trim()) {
+      const normalized = normalizeBusinessRouterMediaUrl(item, routerUrl);
+      if (normalized) {
+        out.add(normalized);
+      }
+      continue;
+    }
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const url =
+      (typeof record.url === "string" && record.url.trim()) ||
+      (typeof record.media_url === "string" && record.media_url.trim()) ||
+      (typeof record.image_url === "string" && record.image_url.trim()) ||
+      (typeof record.href === "string" && record.href.trim()) ||
+      "";
+    if (url) {
+      const normalized = normalizeBusinessRouterMediaUrl(url, routerUrl);
+      if (normalized) {
+        out.add(normalized);
+      }
+    }
+  }
+  return [...out];
+}
+
+async function routeWebchatBusinessMessage(params: {
+  ctx: MsgContext;
+  message: string;
+  runId: string;
+  logger: Pick<GatewayRequestContext["logGateway"], "info" | "warn">;
+}): Promise<WebchatBusinessRouterReply | null> {
+  const routerUrl = process.env.OPENCLAW_BUSINESS_ROUTER_URL?.trim();
+  if (!routerUrl) {
+    return null;
+  }
+  const inbound = params.message.trim();
+  if (!inbound || inbound.startsWith("/")) {
+    return null;
+  }
+  try {
+    const routerFrom =
+      process.env.OPENCLAW_LOCAL_ROUTER_WEBCHAT_FROM?.trim() ||
+      params.ctx.SenderId?.trim() ||
+      "webchat";
+    params.logger.info(`webchat business-router request -> ${routerUrl}`);
+    const response = await fetch(routerUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        channel: "webchat",
+        from: routerFrom,
+        to: params.ctx.SessionKey ?? "webchat",
+        message: params.message,
+        body: params.ctx.Body,
+        raw_body: params.ctx.RawBody,
+        message_id: params.runId,
+        timestamp: Date.now(),
+      }),
+    });
+    if (!response.ok) {
+      params.logger.warn(`webchat business-router non-200 ${response.status} from ${routerUrl}`);
+      return null;
+    }
+    const payload = (await response.json()) as Record<string, unknown>;
+    const handled = payload.handled === true;
+    params.logger.info(`webchat business-router handled=${handled}`);
+    if (!handled) {
+      return null;
+    }
+
+    const reply =
+      payload.reply && typeof payload.reply === "object"
+        ? (payload.reply as Record<string, unknown>)
+        : null;
+    const text =
+      (typeof payload.text === "string" ? payload.text : undefined) ??
+      (reply && typeof reply.text === "string" ? reply.text : undefined);
+    const mediaUrls = collectBusinessRouterMediaUrls(payload.images ?? reply?.images, routerUrl);
+
+    return {
+      handled: true,
+      text,
+      mediaUrls,
+    };
+  } catch (err) {
+    params.logger.warn(
+      `webchat business-router error: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return null;
+  }
+}
+
 function resolveChatSendOriginatingRoute(params: {
   client?: { mode?: string | null; id?: string | null } | null;
   deliver?: boolean;
@@ -1301,6 +1424,86 @@ export const chatHandlers: GatewayRequestHandlers = {
           finalReplyParts.push(text);
         },
       });
+
+      const businessRouterReply = await routeWebchatBusinessMessage({
+        ctx,
+        message: parsedMessage,
+        runId: clientRunId,
+        logger: context.logGateway,
+      });
+      if (businessRouterReply?.handled) {
+        const mediaUrls = businessRouterReply.mediaUrls ?? [];
+        const combinedReply =
+          businessRouterReply.text?.trim() ||
+          (mediaUrls.length > 0 ? "为你找到了对应商品图片，请查看下方。" : "");
+        const finalReplyText =
+          combinedReply || "本地促销路由已处理该请求，但当前没有可展示的结果，请换个关键词重试。";
+        const mediaText =
+          mediaUrls.length > 0
+            ? `\n\n图片链接：\n${mediaUrls.map((url, idx) => `${idx + 1}. ${url}`).join("\n")}`
+            : "";
+        const finalDisplayText = `${finalReplyText}${mediaText}`;
+        const messageContent: Array<Record<string, unknown>> = [
+          { type: "text", text: finalDisplayText },
+          ...mediaUrls.map((url) => ({
+            type: "image",
+            source: { type: "url", url },
+          })),
+        ];
+        let message: Record<string, unknown> | undefined;
+        if (finalReplyText) {
+          const { storePath: latestStorePath, entry: latestEntry } = loadSessionEntry(sessionKey);
+          const latestSessionId = latestEntry?.sessionId ?? entry?.sessionId ?? clientRunId;
+          const appended = appendAssistantTranscriptMessage({
+            message: finalDisplayText,
+            sessionId: latestSessionId,
+            storePath: latestStorePath,
+            sessionFile: latestEntry?.sessionFile,
+            agentId,
+            createIfMissing: true,
+          });
+          if (appended.ok) {
+            message = appended.message;
+          } else {
+            context.logGateway.warn(
+              `webchat transcript append failed: ${appended.error ?? "unknown error"}`,
+            );
+            const nowTs = Date.now();
+            message = {
+              role: "assistant",
+              content: messageContent,
+              timestamp: nowTs,
+              stopReason: "stop",
+              usage: { input: 0, output: 0, totalTokens: 0 },
+            };
+          }
+        }
+        if (message && Array.isArray(message.content)) {
+          message.content = messageContent;
+          if (mediaUrls.length > 0) {
+            message.mediaUrls = mediaUrls;
+            message.mediaUrl = mediaUrls[0];
+            message.attachments = mediaUrls.map((url) => ({ type: "image", url }));
+          }
+        }
+        broadcastChatFinal({
+          context,
+          runId: clientRunId,
+          sessionKey: rawSessionKey,
+          message,
+        });
+        setGatewayDedupeEntry({
+          dedupe: context.dedupe,
+          key: `chat:${clientRunId}`,
+          entry: {
+            ts: Date.now(),
+            ok: true,
+            payload: { runId: clientRunId, status: "ok" as const },
+          },
+        });
+        context.chatAbortControllers.delete(clientRunId);
+        return;
+      }
 
       let agentRunStarted = false;
       void dispatchInboundMessage({

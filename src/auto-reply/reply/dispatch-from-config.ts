@@ -71,6 +71,192 @@ const isInboundAudioContext = (ctx: FinalizedMsgContext): boolean => {
   return AUDIO_HEADER_RE.test(trimmed);
 };
 
+const isSlashCommandLike = (text: string): boolean => text.trimStart().startsWith("/");
+
+const resolveInboundRouterMessage = (ctx: FinalizedMsgContext): string => {
+  if (typeof ctx.BodyForCommands === "string" && ctx.BodyForCommands.trim()) {
+    return ctx.BodyForCommands;
+  }
+  if (typeof ctx.CommandBody === "string" && ctx.CommandBody.trim()) {
+    return ctx.CommandBody;
+  }
+  if (typeof ctx.RawBody === "string" && ctx.RawBody.trim()) {
+    return ctx.RawBody;
+  }
+  if (typeof ctx.Body === "string" && ctx.Body.trim()) {
+    return ctx.Body;
+  }
+  return "";
+};
+
+const normalizeBusinessRouterMediaUrl = (url: string, routerUrl: string): string => {
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return "";
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    return new URL(trimmed, routerUrl).toString();
+  } catch {
+    return trimmed;
+  }
+};
+
+const normalizeBusinessRouterLocalMediaPath = (value: string): string => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return "";
+  }
+  return trimmed;
+};
+
+const FLYER_ACK_PATTERNS = [/特价/u, /活动/u, /优惠/u, /折扣/u, /推荐/u, /值得买/u, /便宜/u];
+const BUSINESS_ROUTER_ACK_TEXT = "收到，我立即为您查询，请您稍候。";
+
+const shouldSendBusinessRouterAck = (params: {
+  channel: string | null;
+  message: string;
+}): boolean => {
+  if (params.channel !== "whatsapp") {
+    return false;
+  }
+  const text = params.message.trim();
+  if (!text || isSlashCommandLike(text)) {
+    return false;
+  }
+  return FLYER_ACK_PATTERNS.some((pattern) => pattern.test(text));
+};
+
+const mapBusinessRouterMediaUrls = (input: unknown, routerUrl: string): string[] => {
+  if (!Array.isArray(input)) {
+    return [];
+  }
+  const urls = new Set<string>();
+  for (const item of input) {
+    if (typeof item === "string" && item.trim()) {
+      const normalized = normalizeBusinessRouterMediaUrl(item, routerUrl);
+      if (normalized) {
+        urls.add(normalized);
+      }
+      continue;
+    }
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const localPath =
+      (typeof record.image_path === "string" && record.image_path.trim()) ||
+      (typeof record.local_image_path === "string" && record.local_image_path.trim()) ||
+      "";
+    if (localPath) {
+      const normalized = normalizeBusinessRouterLocalMediaPath(localPath);
+      if (normalized) {
+        urls.add(normalized);
+      }
+      continue;
+    }
+    const remoteUrl =
+      (typeof record.url === "string" && record.url.trim()) ||
+      (typeof record.media_url === "string" && record.media_url.trim()) ||
+      (typeof record.image_url === "string" && record.image_url.trim()) ||
+      (typeof record.href === "string" && record.href.trim()) ||
+      "";
+    if (remoteUrl) {
+      const normalized = normalizeBusinessRouterMediaUrl(remoteUrl, routerUrl);
+      if (normalized) {
+        urls.add(normalized);
+      }
+    }
+  }
+  return [...urls];
+};
+
+const resolveBusinessRouterUrl = (): string | null => {
+  const configured = process.env.OPENCLAW_BUSINESS_ROUTER_URL?.trim();
+  if (!configured) {
+    return null;
+  }
+  return configured;
+};
+
+async function tryBusinessRouterInboundReply(params: {
+  ctx: FinalizedMsgContext;
+  currentSurface: string | null;
+  isInternalWebchatTurn: boolean;
+}): Promise<ReplyPayload | null> {
+  const message = resolveInboundRouterMessage(params.ctx);
+  if (!message.trim() || isSlashCommandLike(message)) {
+    return null;
+  }
+
+  const url = resolveBusinessRouterUrl();
+  if (!url) {
+    return null;
+  }
+  const routerChannel = params.isInternalWebchatTurn ? "webchat" : params.currentSurface;
+  if (routerChannel !== "webchat" && routerChannel !== "whatsapp") {
+    return null;
+  }
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        channel: routerChannel,
+        from: params.ctx.From ?? "",
+        to: params.ctx.To ?? "",
+        message,
+        body: params.ctx.Body,
+        raw_body: params.ctx.RawBody,
+        message_id:
+          params.ctx.MessageSidFull ??
+          params.ctx.MessageSid ??
+          params.ctx.MessageSidFirst ??
+          params.ctx.MessageSidLast,
+        timestamp:
+          typeof params.ctx.Timestamp === "number" && Number.isFinite(params.ctx.Timestamp)
+            ? params.ctx.Timestamp
+            : undefined,
+      }),
+    });
+    if (!response.ok) {
+      logVerbose(`${routerChannel} business-router: non-200 ${response.status} from ${url}`);
+      return null;
+    }
+
+    const payload = (await response.json()) as Record<string, unknown>;
+    if (payload.handled !== true) {
+      return null;
+    }
+
+    const replyObj =
+      payload.reply && typeof payload.reply === "object"
+        ? (payload.reply as Record<string, unknown>)
+        : null;
+    const text =
+      (typeof payload.text === "string" ? payload.text : null) ??
+      (replyObj && typeof replyObj.text === "string" ? replyObj.text : null);
+    const mediaUrls = mapBusinessRouterMediaUrls(payload.images ?? replyObj?.images, url);
+    if (!text && mediaUrls.length === 0) {
+      return null;
+    }
+    return {
+      ...(text ? { text } : {}),
+      ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
+      suppressResponsePrefix: true,
+    } satisfies ReplyPayload;
+  } catch (err) {
+    logVerbose(
+      `${routerChannel} business-router: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return null;
+  }
+}
+
 const resolveSessionStoreLookup = (
   ctx: FinalizedMsgContext,
   cfg: OpenClawConfig,
@@ -234,6 +420,31 @@ export async function dispatchReplyFromConfig(params: {
   const shouldSuppressTyping =
     shouldRouteToOriginating || originatingChannel === INTERNAL_MESSAGE_CHANNEL;
   const ttsChannel = shouldRouteToOriginating ? originatingChannel : currentSurface;
+  const inboundRouterMessage = resolveInboundRouterMessage(ctx);
+
+  if (
+    shouldSendBusinessRouterAck({
+      channel: currentSurface,
+      message: inboundRouterMessage,
+    })
+  ) {
+    dispatcher.sendBlockReply({
+      text: BUSINESS_ROUTER_ACK_TEXT,
+      suppressResponsePrefix: true,
+    });
+  }
+
+  const businessRouterPayload = await tryBusinessRouterInboundReply({
+    ctx,
+    currentSurface,
+    isInternalWebchatTurn,
+  });
+  if (businessRouterPayload) {
+    const queuedFinal = dispatcher.sendFinalReply(businessRouterPayload);
+    recordProcessed("completed", { reason: "inbound_business_router" });
+    markIdle("message_completed");
+    return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+  }
 
   /**
    * Helper to send a payload via route-reply (async).

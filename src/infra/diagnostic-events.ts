@@ -213,7 +213,7 @@ export function emitDiagnosticEvent(event: DiagnosticEventInput) {
     } catch (err) {
       const errorMessage =
         err instanceof Error
-          ? (err.stack ?? err.message)
+          ? err.message
           : typeof err === "string"
             ? err
             : String(err);

@@ -372,6 +372,16 @@ export function renderOverview(props: OverviewProps) {
               `
         }
       </div>
+
+      <div class="card" style="grid-column: 1 / -1;">
+        <div class="card-title">社区能力卡片审核</div>
+        <div class="card-sub">在控制台内直接查看并审核社区能力卡片。</div>
+        <iframe
+          title="community-capability-review"
+          src="http://127.0.0.1:8788/v1/local/community-capability/admin"
+          style="width:100%; min-height:640px; border:1px solid var(--border); border-radius:10px; background:#fff;"
+        ></iframe>
+      </div>
     </section>
 
     <div class="ov-section-divider"></div>

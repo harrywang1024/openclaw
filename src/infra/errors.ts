@@ -1,5 +1,20 @@
 import { redactSensitiveText } from "../logging/redact.js";
 
+function shouldLogErrorStacks(): boolean {
+  return process.env.OPENCLAW_LOG_ERROR_STACKS === "1";
+}
+
+function safeReadErrorStack(err: Error): string | undefined {
+  if (!shouldLogErrorStacks()) {
+    return undefined;
+  }
+  try {
+    return typeof err.stack === "string" && err.stack.trim() ? err.stack : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function extractErrorCode(err: unknown): string | undefined {
   if (!err || typeof err !== "object") {
     return undefined;
@@ -89,8 +104,8 @@ export function formatUncaughtError(err: unknown): string {
     return formatErrorMessage(err);
   }
   if (err instanceof Error) {
-    const stack = err.stack ?? err.message ?? err.name;
-    return redactSensitiveText(stack);
+    const detail = safeReadErrorStack(err) ?? err.message ?? err.name;
+    return redactSensitiveText(detail);
   }
   return formatErrorMessage(err);
 }

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { type OpenClawConfig, loadConfig } from "../config/config.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveOpenClawAgentDir } from "./agent-paths.js";
@@ -214,13 +215,19 @@ export async function loadModelCatalog(params?: {
       });
     try {
       const cfg = params?.config ?? loadConfig();
-      await ensureOpenClawModelsJson(cfg);
+      const { agentDir, wrote } = await ensureOpenClawModelsJson(cfg);
+      const modelsPath = `${agentDir}/models.json`;
+      if (!wrote && !fs.existsSync(modelsPath)) {
+        mergeConfiguredOptInProviderModels({ config: cfg, models });
+        applySyntheticCatalogFallbacks(models);
+        modelCatalogPromise = null;
+        return sortModels(models);
+      }
       // IMPORTANT: keep the dynamic import *inside* the try/catch.
       // If this fails once (e.g. during a pnpm install that temporarily swaps node_modules),
       // we must not poison the cache with a rejected promise (otherwise all channel handlers
       // will keep failing until restart).
       const piSdk = await importPiSdk();
-      const agentDir = resolveOpenClawAgentDir();
       const { join } = await import("node:path");
       const authStorage = piSdk.discoverAuthStorage(agentDir);
       const registry = new (piSdk.ModelRegistry as unknown as {

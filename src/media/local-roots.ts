@@ -17,6 +17,18 @@ function resolveCachedPreferredTmpDir(): string {
   return cachedPreferredTmpDir;
 }
 
+function resolveConfiguredBusinessRouterMediaRoots(): string[] {
+  const configured = process.env.OPENCLAW_BUSINESS_ROUTER_MEDIA_ROOTS?.trim();
+  if (!configured) {
+    return [];
+  }
+  return configured
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => path.resolve(entry));
+}
+
 function buildMediaLocalRoots(
   stateDir: string,
   options: BuildMediaLocalRootsOptions = {},
@@ -29,6 +41,7 @@ function buildMediaLocalRoots(
     path.join(resolvedStateDir, "agents"),
     path.join(resolvedStateDir, "workspace"),
     path.join(resolvedStateDir, "sandboxes"),
+    ...resolveConfiguredBusinessRouterMediaRoots(),
   ];
 }
 

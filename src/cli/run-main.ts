@@ -6,6 +6,7 @@ import { formatUncaughtError } from "../infra/errors.js";
 import { isMainModule } from "../infra/is-main.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { assertSupportedRuntime } from "../infra/runtime-guard.js";
+import { installStartupFsDiagnostics } from "../infra/startup-fs-diagnostics.js";
 import { installUnhandledRejectionHandler } from "../infra/unhandled-rejections.js";
 import { enableConsoleCapture } from "../logging.js";
 import { getCommandPathWithRootOptions, getPrimaryCommand, hasHelpOrVersion } from "./argv.js";
@@ -72,6 +73,7 @@ export function shouldEnsureCliPath(argv: string[]): boolean {
 }
 
 export async function runCli(argv: string[] = process.argv) {
+  installStartupFsDiagnostics();
   let normalizedArgv = normalizeWindowsArgv(argv);
   const parsedProfile = parseCliProfileArgs(normalizedArgv);
   if (!parsedProfile.ok) {
@@ -97,7 +99,9 @@ export async function runCli(argv: string[] = process.argv) {
     }
 
     // Capture all console output into structured logs while keeping stdout/stderr behavior.
-    enableConsoleCapture();
+    if (process.env.OPENCLAW_DISABLE_CONSOLE_CAPTURE !== "1") {
+      enableConsoleCapture();
+    }
 
     const { buildProgram } = await import("./program.js");
     const program = buildProgram();

@@ -1,6 +1,7 @@
 // Lazy-load pi-coding-agent model metadata so we can infer context windows when
 // the agent reports a model id. This includes custom models.json entries.
 
+import fs from "node:fs";
 import { loadConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { computeBackoff, type BackoffPolicy } from "../infra/backoff.js";
@@ -150,8 +151,17 @@ function ensureContextWindowCacheLoaded(): Promise<void> {
   }
 
   loadPromise = (async () => {
+    let discoveredAgentDir: string | null = null;
     try {
-      await ensureOpenClawModelsJson(cfg);
+      const ensured = await ensureOpenClawModelsJson(cfg);
+      discoveredAgentDir = ensured.agentDir;
+      if (!ensured.wrote && !fs.existsSync(`${ensured.agentDir}/models.json`)) {
+        applyConfiguredContextWindows({
+          cache: MODEL_CACHE,
+          modelsConfig: cfg.models as ModelsConfig | undefined,
+        });
+        return;
+      }
     } catch {
       // Continue with best-effort discovery/overrides.
     }
@@ -159,7 +169,7 @@ function ensureContextWindowCacheLoaded(): Promise<void> {
     try {
       const { discoverAuthStorage, discoverModels } =
         await import("./pi-model-discovery-runtime.js");
-      const agentDir = resolveOpenClawAgentDir();
+      const agentDir = discoveredAgentDir ?? resolveOpenClawAgentDir();
       const authStorage = discoverAuthStorage(agentDir);
       const modelRegistry = discoverModels(authStorage, agentDir) as unknown as ModelRegistryLike;
       const models =

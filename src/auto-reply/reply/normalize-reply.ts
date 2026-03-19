@@ -97,6 +97,7 @@ export function normalizeReplyPayload(
     : opts.responsePrefix;
 
   if (
+    !payload.suppressResponsePrefix &&
     effectivePrefix &&
     text &&
     text.trim() !== HEARTBEAT_TOKEN &&
